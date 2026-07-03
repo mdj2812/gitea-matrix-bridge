@@ -1,0 +1,31 @@
+{
+  "name": "Gitea → Matrix Bridge",
+  "description": "Automatically create per-repo Matrix rooms when new Gitea repos are created, invite collaborators, and forward issues/PRs/reviews/comments/CI failures in real time.",
+  "version": "1.0.0",
+  "categories": ["Development", "Communication"],
+  "tags": ["gitea", "matrix", "devops", "self-hosted", "webhook", "chatops"],
+  "icon": "🔗",
+  "author": {
+    "name": "mdj2812",
+    "url": "https://github.com/mdj2812"
+  },
+  "nodes": [
+    "n8n-nodes-base.webhook",
+    "n8n-nodes-base.code",
+    "n8n-nodes-base.if",
+    "n8n-nodes-base.matrix",
+    "n8n-nodes-base.httpRequest",
+    "n8n-nodes-base.dataTable"
+  ],
+  "credentials": ["matrixApi"],
+  "features": [
+    "Auto-create per-repo Matrix rooms on repository.created",
+    "Auto-invite repo author + admin to new rooms",
+    "Auto-set admin power level (100)",
+    "Real-time forwarding: issues, PRs, reviews, comments",
+    "CI failure notifications (workflow_job.failure only)",
+    "Repository deletion cleanup",
+    "Matrix Space integration",
+    "Persistent repo→room mapping via Data Tables"
+  ]
+}
