@@ -1,0 +1,323 @@
+{
+  "name": "Gitea -> Matrix Bridge",
+  "description": "Receives Gitea webhook events, auto-creates per-repo Matrix rooms, invites collaborators, and forwards issues/PRs/reviews/comments in real time.",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gitea-events",
+        "options": { "noResponseBody": true, "responseCode": { "values": {} } }
+      },
+      "id": "webhook-trigger",
+      "name": "Gitea Events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [0, 272]
+    },
+    {
+      "parameters": {
+        "jsCode": "var b = $input.first().json.body;\nvar h = $input.first().json.headers || {};\nvar et = h['x-gitea-event'] || 'unknown';\nvar action = b.action || '';\nvar r = { event_type: et, action: action };\nif (et === 'repository') {\n  r.repo_full_name = b.repository ? b.repository.full_name || '' : '';\n  r.repo_desc = b.repository ? b.repository.description || '' : '';\n  r.repo_url = b.repository ? b.repository.html_url || '' : '';\n  r.author = (b.sender && b.sender.login) || (b.repository && b.repository.owner && b.repository.owner.login) || '';\n} else if (et === 'issues') {\n  r.repo_full_name = b.repository ? b.repository.full_name || '' : '';\n  r.title = b.issue ? b.issue.title || '' : '';\n  r.number = b.issue ? b.issue.number : 0;\n  r.url = b.issue ? b.issue.html_url || '' : '';\n  r.body = (b.issue && b.issue.body || '').substring(0, 500);\n  r.author = b.sender ? b.sender.login || '' : '';\n} else if (et === 'pull_request') {\n  r.repo_full_name = b.repository ? b.repository.full_name || '' : '';\n  r.title = b.pull_request ? b.pull_request.title || '' : '';\n  r.number = b.pull_request ? b.pull_request.number : 0;\n  r.url = b.pull_request ? b.pull_request.html_url || '' : '';\n  r.body = (b.pull_request && b.pull_request.body || '').substring(0, 500);\n  r.author = b.sender ? b.sender.login || '' : '';\n} else if (et === 'pull_request_review') {\n  r.repo_full_name = b.repository ? b.repository.full_name || '' : '';\n  r.title = b.pull_request ? b.pull_request.title || '' : '';\n  r.number = b.pull_request ? b.pull_request.number : 0;\n  r.url = b.pull_request ? b.pull_request.html_url || '' : '';\n  r.review_state = b.review ? b.review.state || '' : '';\n  r.body = (b.review && b.review.body || '').substring(0, 1000);\n  r.author = (b.sender && b.sender.login) || (b.review && b.review.user && b.review.user.login) || '';\n} else if (et === 'issue_comment') {\n  r.repo_full_name = b.repository ? b.repository.full_name || '' : '';\n  r.title = b.issue ? b.issue.title || '' : '';\n  r.number = b.issue ? b.issue.number : 0;\n  r.url = (b.comment && b.comment.html_url) || (b.issue && b.issue.html_url) || '';\n  r.body = (b.comment && b.comment.body || '').substring(0, 1000);\n  r.author = b.sender ? b.sender.login || '' : '';\n} else if (et === 'pull_request_comment') {\n  r.repo_full_name = b.repository ? b.repository.full_name || '' : '';\n  r.title = b.issue ? b.issue.title || '' : '';\n  r.number = b.issue ? b.issue.number : 0;\n  r.url = (b.comment && b.comment.html_url) || (b.issue && b.issue.html_url) || '';\n  r.body = (b.comment && b.comment.body || '').substring(0, 1000);\n  r.author = b.sender ? b.sender.login || '' : '';\n} else if (et === 'workflow_job') {\n  var wj = b.workflow_job || {};\n  r.repo_full_name = b.repository ? b.repository.full_name || '' : '';\n  r.title = wj.workflow_name || '';\n  r.number = wj.run_id || 0;\n  r.url = wj.html_url || '';\n  r.conclusion = wj.conclusion || '';\n  r.job_name = wj.name || '';\n  r.head_branch = wj.head_branch || '';\n  r.author = b.sender ? b.sender.login || '' : '';\n}\nreturn r;"
+      },
+      "id": "parse-event",
+      "name": "Parse Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [224, 272]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            { "leftValue": "={{ $json.event_type }}", "rightValue": "repository", "operator": { "type": "string", "operation": "equals" } }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-repo-event",
+      "name": "Is Repository Event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [448, 272]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            { "leftValue": "={{ $json.action }}", "rightValue": "created", "operator": { "type": "string", "operation": "equals" } }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-created",
+      "name": "Is Created?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [672, 176]
+    },
+    {
+      "parameters": {
+        "resource": "room",
+        "roomName": "={{ $json.repo_full_name }}",
+        "preset": "private_chat"
+      },
+      "id": "create-room",
+      "name": "Create Matrix Room",
+      "type": "n8n-nodes-base.matrix",
+      "typeVersion": 1,
+      "position": [896, 80]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ⚙️ CONFIG: Map Gitea usernames to Matrix IDs\nvar ev = $('Parse Event').item.json;\nvar roomId = $input.first().json.room_id;\nvar um = {};\num['YOUR_GITEA_USERNAME'] = '@YOUR_MATRIX_ID:matrix.example.com';\n// Add more users as needed\nreturn { room_id: roomId, repo_full_name: ev.repo_full_name, author: ev.author, author_mxid: um[ev.author] || '', repo_url: ev.repo_url, repo_desc: ev.repo_desc };\n"
+      },
+      "id": "store-map-users",
+      "name": "Store & Map Users",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1344, 80]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            { "leftValue": "={{ $json.author_mxid }}", "rightValue": "", "operator": { "type": "string", "operation": "notEquals" } }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "has-author-mxid",
+      "name": "Has Author MXID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1568, 80]
+    },
+    {
+      "parameters": {
+        "resource": "room",
+        "operation": "invite",
+        "roomId": "={{ $('Store & Map Users').item.json.room_id }}",
+        "userId": "={{ $('Store & Map Users').item.json.author_mxid }}"
+      },
+      "id": "invite-author",
+      "name": "Invite Author",
+      "type": "n8n-nodes-base.matrix",
+      "typeVersion": 1,
+      "position": [1792, 144]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "strict" },
+          "conditions": [
+            { "leftValue": "={{ $('Parse Event').item.json.author }}", "rightValue": "YOUR_GITEA_USERNAME", "operator": { "type": "string", "operation": "notEquals" } }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-author-admin",
+      "name": "Is Author Admin?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2016, 144]
+    },
+    {
+      "parameters": {
+        "resource": "room",
+        "operation": "invite",
+        "roomId": "={{ $('Store & Map Users').item.json.room_id }}",
+        "userId": "@YOUR_MATRIX_ID:matrix.example.com"
+      },
+      "id": "invite-admin",
+      "name": "Invite Admin",
+      "type": "n8n-nodes-base.matrix",
+      "typeVersion": 1,
+      "position": [2240, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "var roomId = $('Store & Map Users').item.json.room_id;\nvar pl = JSON.stringify({ users: { '@YOUR_MATRIX_ID:matrix.example.com': 100 }, users_default: 0 });\nreturn { room_id: roomId, url: 'https://matrix.example.com/_matrix/client/v3/rooms/' + encodeURIComponent(roomId) + '/state/m.room.power_levels', body: pl };"
+      },
+      "id": "build-admin-payload",
+      "name": "Build Admin Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2464, 80]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "Bearer YOUR_BOT_MATRIX_TOKEN" }] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.body }}"
+      },
+      "id": "set-admin",
+      "name": "Set Admin",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [2688, 80]
+    },
+    {
+      "parameters": {
+        "roomId": "={{ $('Store & Map Users').item.json.room_id }}",
+        "text": "=🏗️ Repo created: {{ $('Store & Map Users').item.json.repo_full_name }}\n\n{{ $('Store & Map Users').item.json.repo_desc || 'No description' }}\n\n🔗 {{ $('Store & Map Users').item.json.repo_url }}",
+        "messageFormat": "text"
+      },
+      "id": "welcome",
+      "name": "Welcome Message",
+      "type": "n8n-nodes-base.matrix",
+      "typeVersion": 1,
+      "position": [2912, 80]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://matrix.example.com/_matrix/client/v3/rooms/YOUR_SPACE_ROOM_ID/state/m.space.child/{{ $('Store & Map Users').item.json.room_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [{ "name": "Authorization", "value": "Bearer YOUR_ADMIN_MATRIX_TOKEN" }] },
+        "sendBody": true,
+        "bodyParameters": { "parameters": [{ "name": "via", "value": "matrix.example.com" }, { "name": "suggested", "value": "true" }] }
+      },
+      "id": "add-to-space",
+      "name": "Add to Space",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [3136, 80]
+    },
+    {
+      "parameters": {
+        "jsCode": "var roomId = $input.first().json.room_id;\nif (!roomId) return null;\nvar repo = $('Parse Event').item.json.repo_full_name;\nreturn { room_id: roomId, text: '🗑️ Repo deleted: ' + repo };\n"
+      },
+      "id": "format-deleted",
+      "name": "Format Deleted",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 272]
+    },
+    {
+      "parameters": {
+        "roomId": "={{ $json.room_id }}",
+        "text": "={{ $json.text }}",
+        "messageFormat": "text"
+      },
+      "id": "send-deleted",
+      "name": "Send Deleted",
+      "type": "n8n-nodes-base.matrix",
+      "typeVersion": 1,
+      "position": [1344, 272]
+    },
+    {
+      "parameters": {
+        "jsCode": "var ev = $('Parse Event').item.json;\nvar roomId = $input.first().json.room_id;\nif (!roomId) return null;\nvar text = '',\n    a = ev.author || 'unknown',\n    repo = ev.repo_full_name,\n    num = ev.number,\n    url = ev.url,\n    body = (ev.body || '').substring(0, 500),\n    t = ev.title || '',\n    emoji = '',\n    verb = '',\n    n = String.fromCharCode(10);\nswitch (ev.event_type) {\n    case 'issues':\n        emoji = ev.action === 'opened' ? '[Issue]' : ev.action === 'closed' ? '[Closed]' : '[Updated]';\n        verb = ev.action === 'opened' ? 'opened' : ev.action === 'closed' ? 'closed' : ev.action;\n        text = emoji + ' ' + verb + ': ' + t + n + 'by ' + a + ' | ' + repo + ' #' + num + n + url;\n        if (ev.action === 'opened' && body) text += n + n + body + (body.length >= 500 ? '...' : '');\n        break;\n    case 'pull_request':\n        emoji = ev.action === 'opened' ? '[PR]' : ev.action === 'closed' ? '[PR Closed]' : ev.action === 'merged' ? '[Merged]' : '[PR Updated]';\n        verb = ev.action === 'opened' ? 'opened' : ev.action === 'closed' ? 'closed' : ev.action === 'merged' ? 'merged' : ev.action;\n        text = emoji + ' ' + verb + ': ' + t + n + 'by ' + a + ' | ' + repo + ' #' + num + n + url;\n        if (ev.action === 'opened' && body) text += n + n + body + (body.length >= 500 ? '...' : '');\n        break;\n    case 'pull_request_review':\n        var rs = ev.review_state || '';\n        emoji = rs === 'approved' ? '[Approved]' : rs === 'changes_requested' ? '[Changes Requested]' : '[Review]';\n        text = emoji + ' by ' + a + ' | ' + repo + ' PR #' + num + n + url;\n        if (body) text += n + n + body + (body.length >= 500 ? '...' : '');\n        break;\n    case 'issue_comment':\n        text = '[Comment] by ' + a + ' | ' + repo + ' #' + num + n + url;\n        if (body) text += n + n + body + (body.length >= 500 ? '...' : '');\n        break;\n    case 'pull_request_comment':\n        text = '[Comment] by ' + a + ' | ' + repo + ' #' + num + n + url;\n        if (body) text += n + n + body + (body.length >= 500 ? '...' : '');\n        break;\n    case 'workflow_job':\n        var conc = ev.conclusion || '';\n        if (conc !== 'failure') return null;\n        emoji = conc === 'success' ? '✅' : conc === 'failure' ? '❌' : conc === 'cancelled' ? '⚠️' : '🔄';\n        verb = conc === 'success' ? 'Passed' : conc === 'failure' ? 'Failed' : conc === 'cancelled' ? 'Cancelled' : conc;\n        var jn = ev.job_name || '',\n            branch = ev.head_branch || '';\n        text = emoji + ' CI ' + verb + ': ' + t + ' / ' + jn + n + 'by ' + a + ' | ' + repo + ' (' + branch + ')' + n + url;\n        break;\n    default:\n        return null;\n}\nreturn {\n    room_id: roomId,\n    text: text\n};"
+      },
+      "id": "lookup-format",
+      "name": "Lookup & Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [896, 464]
+    },
+    {
+      "parameters": {
+        "roomId": "={{ $json.room_id }}",
+        "text": "={{ $json.text }}",
+        "messageFormat": "text"
+      },
+      "id": "send-to-room",
+      "name": "Send to Room",
+      "type": "n8n-nodes-base.matrix",
+      "typeVersion": 1,
+      "position": [1120, 464]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": { "__rl": true, "value": "YOUR_DATATABLE_ID", "mode": "list" },
+        "filters": { "conditions": [{ "keyName": "repo_full_name", "keyValue": "={{ $('Parse Event').item.json.repo_full_name }}" }] },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": { "repo_full_name": "={{ $('Parse Event').item.json.repo_full_name }}", "room_id": "={{ $json.room_id }}" },
+          "schema": [
+            { "id": "repo_full_name", "displayName": "repo_full_name", "type": "string" },
+            { "id": "room_id", "displayName": "room_id", "type": "string" }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1120, 80],
+      "id": "upsert-rows",
+      "name": "Upsert row(s)"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": { "__rl": true, "value": "YOUR_DATATABLE_ID", "mode": "list" },
+        "filters": { "conditions": [{ "keyName": "repo_full_name", "keyValue": "={{ $json.repo_full_name }}" }] }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [672, 464],
+      "id": "get-rows",
+      "name": "Get row(s)",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "deleteRows",
+        "dataTableId": { "__rl": true, "value": "YOUR_DATATABLE_ID", "mode": "list" },
+        "filters": { "conditions": [{ "keyName": "repo_full_name", "keyValue": "={{ $('Parse Event').item.json.repo_full_name }}" }] }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1568, 272],
+      "id": "delete-rows",
+      "name": "Delete row(s)",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": { "__rl": true, "value": "YOUR_DATATABLE_ID", "mode": "list" },
+        "filters": { "conditions": [{ "keyName": "repo_full_name", "keyValue": "={{ $json.repo_full_name }}" }] }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [896, 272],
+      "id": "get-rows-delete",
+      "name": "Get row(s) for Delete",
+      "alwaysOutputData": true
+    }
+  ],
+  "connections": {
+    "Gitea Events": { "main": [[{ "node": "Parse Event", "type": "main", "index": 0 }]] },
+    "Parse Event": { "main": [[{ "node": "Is Repository Event?", "type": "main", "index": 0 }]] },
+    "Is Repository Event?": { "main": [[{ "node": "Is Created?", "type": "main", "index": 0 }], [{ "node": "Get row(s)", "type": "main", "index": 0 }]] },
+    "Is Created?": { "main": [[{ "node": "Create Matrix Room", "type": "main", "index": 0 }], [{ "node": "Get row(s) for Delete", "type": "main", "index": 0 }]] },
+    "Create Matrix Room": { "main": [[{ "node": "Upsert row(s)", "type": "main", "index": 0 }]] },
+    "Store & Map Users": { "main": [[{ "node": "Has Author MXID?", "type": "main", "index": 0 }]] },
+    "Has Author MXID?": { "main": [[{ "node": "Invite Author", "type": "main", "index": 0 }], [{ "node": "Invite Admin", "type": "main", "index": 0 }]] },
+    "Invite Author": { "main": [[{ "node": "Is Author Admin?", "type": "main", "index": 0 }]] },
+    "Is Author Admin?": { "main": [[{ "node": "Invite Admin", "type": "main", "index": 0 }], [{ "node": "Build Admin Payload", "type": "main", "index": 0 }]] },
+    "Invite Admin": { "main": [[{ "node": "Build Admin Payload", "type": "main", "index": 0 }]] },
+    "Build Admin Payload": { "main": [[{ "node": "Set Admin", "type": "main", "index": 0 }]] },
+    "Set Admin": { "main": [[{ "node": "Welcome Message", "type": "main", "index": 0 }]] },
+    "Welcome Message": { "main": [[{ "node": "Add to Space", "type": "main", "index": 0 }]] },
+    "Format Deleted": { "main": [[{ "node": "Send Deleted", "type": "main", "index": 0 }]] },
+    "Lookup & Format": { "main": [[{ "node": "Send to Room", "type": "main", "index": 0 }]] },
+    "Upsert row(s)": { "main": [[{ "node": "Store & Map Users", "type": "main", "index": 0 }]] },
+    "Get row(s)": { "main": [[{ "node": "Lookup & Format", "type": "main", "index": 0 }]] },
+    "Delete row(s)": { "main": [[]] },
+    "Get row(s) for Delete": { "main": [[{ "node": "Format Deleted", "type": "main", "index": 0 }]] },
+    "Send Deleted": { "main": [[{ "node": "Delete row(s)", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
